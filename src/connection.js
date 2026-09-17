@@ -17,9 +17,26 @@ const { deleteRouteReportByMessageId } = require('./db/routes');
 
 const AUTH_FOLDER = path.join(__dirname, '..', 'auth_info_baileys');
 
+// Persisted across reconnect calls so exponential backoff actually grows
+let reconnectAttempt = 0;
+
 async function connectToWhatsApp() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_FOLDER);
-  const { version, isLatest } = await fetchLatestBaileysVersion();
+
+  // Wrap version fetch in a timeout — a network hang here stalls the whole reconnect loop
+  let version, isLatest;
+  try {
+    const versionResult = await Promise.race([
+      fetchLatestBaileysVersion(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('fetchLatestBaileysVersion timed out')), 10_000)),
+    ]);
+    version = versionResult.version;
+    isLatest = versionResult.isLatest;
+  } catch (err) {
+    console.warn(`⚠️  ${err.message} — using fallback version [2, 3000, 1023696]`);
+    version = [2, 3000, 1023696];
+    isLatest = false;
+  }
 
   console.log(`Using WA v${version.join('.')}, isLatest: ${isLatest}`);
 
@@ -38,8 +55,6 @@ async function connectToWhatsApp() {
 
   sock.ev.on('creds.update', saveCreds);
 
-  // Track reconnect attempts for exponential backoff (resets on successful connection)
-  let reconnectAttempt = 0;
 
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
@@ -64,6 +79,8 @@ async function connectToWhatsApp() {
       } else {
         console.log('Logged out. Delete auth_info_baileys/ and restart to re-scan QR.');
       }
+    } else if (connection === 'connecting') {
+      console.log('🔄 Connecting to WhatsApp...');
     } else if (connection === 'open') {
       reconnectAttempt = 0; // Reset backoff counter on successful connection
       console.log('✅ Bot connected to WhatsApp!');
