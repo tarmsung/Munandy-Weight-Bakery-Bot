@@ -220,9 +220,13 @@ async function handleWeighStep(sock, msg, text, jid) {
 
             let effectiveAvg = rawAvg;
             let deductedAmount = 0;
-            if (finishType === 'Creamed' || finishType === 'Iced') {
+            if (finishType === 'Creamed') {
                 const settingStr = await getSetting('finish_deduction_weight', '20');
                 deductedAmount = parseFloat(settingStr) || 20;
+                effectiveAvg -= deductedAmount;
+            } else if (finishType === 'Iced') {
+                const settingStr = await getSetting('iced_deduction_weight', '40');
+                deductedAmount = parseFloat(settingStr) || 40;
                 effectiveAvg -= deductedAmount;
             }
             const avgRounded = Math.round(effectiveAvg);

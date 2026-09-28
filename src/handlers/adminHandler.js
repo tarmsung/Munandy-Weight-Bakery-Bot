@@ -155,13 +155,14 @@ async function handleAdminStep(sock, msg, text, jid) {
                     msg += `\n_Reply with the number of the product to completely delete, or type *back*._\n\n⚠️ *Warning:* This cannot be undone!`;
                     await reply(msg);
                 } else if (choice === 6) {
-                    const currentVal = await getSetting('finish_deduction_weight', '20');
-                    setSession(jid, { ...session, step: 'ADMIN_EDIT_DEDUCTION_WEIGHT' });
+                    const creamedVal = await getSetting('finish_deduction_weight', '20');
+                    const icedVal = await getSetting('iced_deduction_weight', '40');
+                    setSession(jid, { ...session, step: 'ADMIN_EDIT_DEDUCTION_SUBMENU' });
                     await reply(
-                        `🍰 *Change Iced/Creamed Subtracted Weight*\n\n` +
-                        `Current subtraction: *${currentVal}g*\n\n` +
-                        `Enter the new weight in grams to subtract when a product is marked as Iced or Creamed (e.g. 20, 25, 30):\n\n` +
-                        `_Type *back* to return to the menu._`
+                        `🍰 *Change Subtracted Weight*\n\n` +
+                        `1️⃣ Creamed  (currently *${creamedVal}g*)\n` +
+                        `2️⃣ Iced  (currently *${icedVal}g*)\n\n` +
+                        `Reply with *1* or *2*, or type *back*.*`
                     );
                 } else {
                     await reply(`❌ Invalid choice. Please reply with 1–6.`);
@@ -690,7 +691,32 @@ async function handleAdminStep(sock, msg, text, jid) {
                 return true;
             }
 
-            case 'ADMIN_EDIT_DEDUCTION_WEIGHT': {
+            case 'ADMIN_EDIT_DEDUCTION_SUBMENU': {
+                if (input === '1') {
+                    const currentVal = await getSetting('finish_deduction_weight', '20');
+                    setSession(jid, { ...session, step: 'ADMIN_EDIT_CREAMED_WEIGHT' });
+                    await reply(
+                        `🍰 *Creamed Deduction*\n\n` +
+                        `Current: *${currentVal}g*\n\n` +
+                        `Enter the new weight in grams to subtract for Creamed products:\n\n` +
+                        `_Type *back* to return._`
+                    );
+                } else if (input === '2') {
+                    const currentVal = await getSetting('iced_deduction_weight', '40');
+                    setSession(jid, { ...session, step: 'ADMIN_EDIT_ICED_WEIGHT' });
+                    await reply(
+                        `🧊 *Iced Deduction*\n\n` +
+                        `Current: *${currentVal}g*\n\n` +
+                        `Enter the new weight in grams to subtract for Iced products:\n\n` +
+                        `_Type *back* to return._`
+                    );
+                } else {
+                    await reply(`❌ Please reply *1* for Creamed or *2* for Iced.\n\n_Type *back* to return to the menu._`);
+                }
+                return true;
+            }
+
+            case 'ADMIN_EDIT_CREAMED_WEIGHT': {
                 const newDeduction = parseFloat(input);
                 if (isNaN(newDeduction) || newDeduction < 0) {
                     await reply(`❌ Enter a valid positive number.\n\n_Type *back* to return to the menu._`);
@@ -698,7 +724,22 @@ async function handleAdminStep(sock, msg, text, jid) {
                 }
                 try {
                     await updateSetting('finish_deduction_weight', newDeduction.toString());
-                    await backToMenu(sock, jid, session, reply, `✅ *Deduction Weight Updated!*\nThe subtracted weight for Iced/Creamed products is now *${newDeduction}g*.\n\n`);
+                    await backToMenu(sock, jid, session, reply, `✅ *Creamed Deduction Updated!*\nCreamed products will now subtract *${newDeduction}g*.\n\n`);
+                } catch (err) {
+                    await backToMenu(sock, jid, session, reply, `❌ *Failed to update setting:*\n${err.message}\n\n`);
+                }
+                return true;
+            }
+
+            case 'ADMIN_EDIT_ICED_WEIGHT': {
+                const newDeduction = parseFloat(input);
+                if (isNaN(newDeduction) || newDeduction < 0) {
+                    await reply(`❌ Enter a valid positive number.\n\n_Type *back* to return to the menu._`);
+                    return true;
+                }
+                try {
+                    await updateSetting('iced_deduction_weight', newDeduction.toString());
+                    await backToMenu(sock, jid, session, reply, `✅ *Iced Deduction Updated!*\nIced products will now subtract *${newDeduction}g*.\n\n`);
                 } catch (err) {
                     await backToMenu(sock, jid, session, reply, `❌ *Failed to update setting:*\n${err.message}\n\n`);
                 }

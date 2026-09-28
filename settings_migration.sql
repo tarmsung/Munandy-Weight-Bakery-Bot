@@ -4,8 +4,9 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
--- 2. Insert default iced/creamed deduction weight
+-- 2. Insert default creamed/iced deduction weights
 INSERT INTO settings (key, value) VALUES ('finish_deduction_weight', '20') ON CONFLICT (key) DO NOTHING;
+INSERT INTO settings (key, value) VALUES ('iced_deduction_weight', '40') ON CONFLICT (key) DO NOTHING;
 
 -- 3. Grants for settings table
 GRANT SELECT ON public.settings TO anon;
