@@ -5,6 +5,17 @@ const client = new Anthropic({
     apiKey: process.env.ANTHROPIC_API_KEY,
 });
 
+// Shape of the analysis the daily fleet report expects from Claude.
+const ANALYSIS_SCHEMA = {
+    type: 'object',
+    properties: {
+        pattern_alerts: { type: 'array', items: { type: 'string' } },
+        escalation_sentence: { type: 'string' }
+    },
+    required: ['pattern_alerts', 'escalation_sentence'],
+    additionalProperties: false
+};
+
 /**
  * Builds a structured context string from fleet report data for Claude's prompt.
  * @param {Object} reportData
@@ -157,25 +168,33 @@ Rules:
 
         const message = await client.messages.create({
             model: 'claude-sonnet-4-6',
-            max_tokens: 400,
+            // Was 400: replies of ~1,200-1,500 characters were cut off mid-JSON,
+            // so the daily report fell back to rule-based text on many days.
+            max_tokens: 2000,
             temperature: 0.2,
             messages: [
                 { role: 'user', content: userPrompt }
             ],
             system: systemPrompt,
+            // Structured output: the API guarantees the reply matches this schema
+            output_config: { format: { type: 'json_schema', schema: ANALYSIS_SCHEMA } },
         });
 
-        let analysisText = message.content?.[0]?.text?.trim();
+        if (message.stop_reason === 'max_tokens') {
+            throw new Error(`Claude's reply was cut off at max_tokens (${message.usage?.output_tokens} tokens).`);
+        }
+        if (message.stop_reason === 'refusal') {
+            throw new Error('Claude declined to analyse this report.');
+        }
+
+        const analysisText = message.content
+            .filter(block => block.type === 'text')
+            .map(block => block.text)
+            .join('')
+            .trim();
 
         if (!analysisText) {
             throw new Error('Claude returned an empty response.');
-        }
-
-        // Clean up markdown wrapping if Claude disobeys
-        if (analysisText.startsWith('```json')) {
-            analysisText = analysisText.replace(/^```json/, '').replace(/```$/, '').trim();
-        } else if (analysisText.startsWith('```')) {
-            analysisText = analysisText.replace(/^```/, '').replace(/```$/, '').trim();
         }
 
         const parsedAnalysis = JSON.parse(analysisText);
