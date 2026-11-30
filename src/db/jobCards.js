@@ -1,4 +1,5 @@
 const supabase = require('./supabase');
+const { fetchAllRows } = require('./fetchAll');
 
 async function saveJobCard({ vehicle_registration, job_date, description, fuel, price, time_out, time_in, driver_job_id, reporter_jid, message_id }) {
     try {
@@ -80,11 +81,11 @@ async function getJobCardsByDateRange(startDateStr, endDateStr, branch = null) {
     try {
         // Fetch all job cards — we filter by job_date in JS because it is stored
         // as DD/MM/YYYY text, which cannot be reliably range-queried in Postgres.
-        const { data, error } = await supabase
+        // Paged: a plain select stops at 1000 rows and silently drops the newest cards.
+        const data = await fetchAllRows(() => supabase
             .from('job_cards')
-            .select('*');
-
-        if (error) throw error;
+            .select('*')
+            .order('id', { ascending: true }));
 
         // Filter by the date written on the job card itself
         const filtered = data.filter(jc => {

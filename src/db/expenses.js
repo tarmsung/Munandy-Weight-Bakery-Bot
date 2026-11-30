@@ -1,4 +1,5 @@
 const supabase = require('./supabase');
+const { fetchAllRows } = require('./fetchAll');
 const { normaliseRegistration, normaliseBranch } = require('../vehicle/expenseParser');
 
 /**
@@ -214,16 +215,16 @@ async function getExpensesByDateRange(startDateStr, endDateStr, branch = null) {
         // Branch is filtered in code, not SQL: older rows store shortcodes ("MH"),
         // free text ("MM (To release at MH)") or nothing at all, so an exact
         // .eq('branch', 'Harare') silently drops them.
-        const { data, error } = await supabase
+        // Paged: a plain select stops at 1000 rows without any error
+        const data = await fetchAllRows(() => supabase
             .from('vehicle_expenses')
             .select('*')
             .gte('expense_date', startIso)
             .lt('expense_date', endExclusive)
-            .order('expense_date', { ascending: true });
+            .order('expense_date', { ascending: true })
+            .order('id', { ascending: true }));
 
-        if (error) throw error;
-
-        const rows = await withResolvedBranches(data || []);
+        const rows = await withResolvedBranches(data);
         if (branch && branch !== 'all') {
             const wanted = normaliseBranch(branch) || branch;
             return rows.filter(r => r.branch === wanted);
