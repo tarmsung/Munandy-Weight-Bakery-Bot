@@ -1,4 +1,5 @@
 const supabase = require('./supabase');
+const { fetchAllRows } = require('./fetchAll');
 
 /**
  * Save a new weight record to Supabase.
@@ -138,9 +139,12 @@ async function getMonthlyRecords(month, year) {
     const startDate = new Date(Date.UTC(year, month - 1, 1));
     const endDate = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999));
 
-    const { data, error } = await supabase
-        .from('weight_records')
-        .select(`
+    // Paged: months run ~600-700 records and a plain select stops at 1000 without error
+    let data;
+    try {
+        data = await fetchAllRows(() => supabase
+            .from('weight_records')
+            .select(`
       *,
       products (
         product_name,
@@ -148,11 +152,13 @@ async function getMonthlyRecords(month, year) {
         max_weight
       )
     `)
-        .gte('recorded_at', startDate.toISOString())
-        .lte('recorded_at', endDate.toISOString())
-        .order('recorded_at', { ascending: true });
-
-    if (error) throw new Error(`getMonthlyRecords: ${error.message}`);
+            .gte('recorded_at', startDate.toISOString())
+            .lte('recorded_at', endDate.toISOString())
+            .order('recorded_at', { ascending: true })
+            .order('id', { ascending: true }));
+    } catch (error) {
+        throw new Error(`getMonthlyRecords: ${error.message}`);
+    }
 
     return (data || []).map((r) => ({
         ...r,
