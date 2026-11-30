@@ -10,9 +10,8 @@ const { handleRouteMessage } = require('../vehicle/routeFlow');
 const { handleEditMessage } = require('../vehicle/editFlow');
 const { startSupervisorReport, handleSupervisorReportStep } = require('./supervisorReportHandler');
 const { getAllSupervisors } = require('../db/supervisors');
-const { parseExpenseMessage } = require('../vehicle/expenseParser');
-const { getVehicle: checkVehicleExists } = require('../db/vehicles');
-const { saveVehicleExpense } = require('../db/expenses');
+const { isExpenseMessage } = require('../vehicle/expenseParser');
+const { handleNewExpense } = require('../vehicle/expenseHandler');
 const { sendEndOfDayReport, runDailyFleetReport, runMonthlyViabilityReport } = require('../scheduler');
 const { generateMonthlySupervisorReport } = require('./monthlyReportHandler');
 
@@ -109,44 +108,12 @@ async function handleMessage(sock, msg) {
 
     // ── Expense Interception ───────────────────────────────────────────────────
     if (expenseGroupJid && jid === expenseGroupJid) {
-        const isExpenseTrigger = cmdRaw.startsWith('expense');
         const isCommand = ['!ping', 'ping', 'cancel', '!expenses'].includes(cmdRaw);
 
-        // We only process if it starts with "Expense" or is a specific bot command
-        if (isExpenseTrigger) {
-            const parserResult = parseExpenseMessage(text);
-            
-            if (parserResult.success && parserResult.data) {
-                const data = parserResult.data;
-                try {
-                    // Check if vehicle exists in the DB before saving
-                    const dbVehicle = await checkVehicleExists(data.vehicle_registration);
-                    if (!dbVehicle) {
-                        await sock.sendMessage(jid, { 
-                            text: `❌ Vehicle Registration *${data.vehicle_registration}* was not found in our database. Please check for typos or ensure the vehicle is registered.` 
-                        }, { quoted: msg });
-                        return;
-                    }
-
-                    await saveVehicleExpense({
-                        vehicle_registration: data.vehicle_registration,
-                        amount: data.amount,
-                        description: data.description,
-                        branch: data.branch,
-                        source_message: text,
-                        reporter_jid: sender,
-                        message_id: msg.key.id
-                    });
-                    await sock.sendMessage(jid, { 
-                        text: `✅ Logged expense for *${data.vehicle_registration}* ($${data.amount.toFixed(2)})\nDescription: ${data.description}`
-                    }, { quoted: msg });
-                } catch (e) {
-                    await sock.sendMessage(jid, { text: `❌ Failed to save expense to database.` }, { quoted: msg });
-                }
-            } else {
-                // If the parse fails, send back the specific descriptive error
-                await sock.sendMessage(jid, { text: parserResult.error }, { quoted: msg });
-            }
+        // Only messages with the "Expense" heading followed by labelled fields are
+        // processed; chat that merely starts with the word is ignored below.
+        if (isExpenseMessage(text)) {
+            await handleNewExpense(sock, msg, text, sender);
             return; // consumed
         }
         

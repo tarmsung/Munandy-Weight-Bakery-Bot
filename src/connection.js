@@ -10,7 +10,9 @@ const path = require('path');
 const { handleMessage } = require('./handlers/messageHandler');
 const { setSocket } = require('./state');
 const qrcode = require('qrcode-terminal');
-const { deleteVehicleExpenseByMessageId } = require('./db/expenses');
+const { deleteVehicleExpenseByMessageId, expenseExistsForMessage } = require('./db/expenses');
+const { handleEditedExpense } = require('./vehicle/expenseHandler');
+const { isExpenseMessage } = require('./vehicle/expenseParser');
 const { deleteJobCardByMessageId } = require('./db/jobCards');
 const { deleteInspectionReportByMessageId } = require('./db/vehicles');
 const { deleteRouteReportByMessageId } = require('./db/routes');
@@ -87,6 +89,37 @@ async function connectToWhatsApp() {
     }
   });
 
+  // Edited messages in the expense group: keep the logged expense in sync.
+  // Baileys reports edits here (not in messages.upsert) with the new content
+  // under update.message.editedMessage.message and key.id = the original message.
+  sock.ev.on('messages.update', async (updates) => {
+    const expenseGroupJid = process.env.EXPENSE_GROUP_JID;
+    if (!expenseGroupJid) return;
+    for (const { key, update } of updates) {
+      const edited = update?.message?.editedMessage?.message;
+      if (!edited || key?.remoteJid !== expenseGroupJid || key?.fromMe) continue;
+      const newText = (
+        edited.conversation ||
+        edited.extendedTextMessage?.text ||
+        edited.imageMessage?.caption ||
+        ''
+      ).trim();
+      if (!newText) continue;
+      try {
+        if (!isExpenseMessage(newText)) {
+          // An expense message edited into plain chat: tell them it's still logged
+          if (await expenseExistsForMessage(key.id)) {
+            await sock.sendMessage(expenseGroupJid, { text: `ℹ️ An edited message no longer looks like an expense, so the logged expense was left unchanged. Delete the message to remove the expense.` });
+          }
+          continue;
+        }
+        await handleEditedExpense(sock, expenseGroupJid, key.id, newText);
+      } catch (err) {
+        console.error('Error handling edited expense message:', err.message);
+      }
+    }
+  });
+
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     if (type !== 'notify') return;
     for (const msg of messages) {
@@ -100,9 +133,10 @@ async function connectToWhatsApp() {
               if (deletedExpense) {
                   const expenseGroupJid = process.env.EXPENSE_GROUP_JID;
                   if (expenseGroupJid) {
-                      await sock.sendMessage(expenseGroupJid, {
-                          text: `🗑️ *Expense Deleted*\nThe expense for *${deletedExpense.vehicle_registration}* ($${deletedExpense.amount}) was deleted because the original message was removed.`
-                      });
+                      const text = deletedExpense.blocked
+                          ? `⚠️ *Expense NOT Deleted*\nThe message for *${deletedExpense.vehicle_registration}* ($${deletedExpense.amount}) was removed, but the database refused to delete the expense. It still counts in reports — please tell an administrator.`
+                          : `🗑️ *Expense Deleted*\nThe expense for *${deletedExpense.vehicle_registration}* ($${deletedExpense.amount}) was deleted because the original message was removed.`;
+                      await sock.sendMessage(expenseGroupJid, { text });
                   }
                   continue;
               }
