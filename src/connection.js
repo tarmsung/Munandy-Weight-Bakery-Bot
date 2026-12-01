@@ -3,6 +3,8 @@ const makeWASocket = baileys.default;
 const useMultiFileAuthState = baileys.useMultiFileAuthState;
 const DisconnectReason = baileys.DisconnectReason;
 const fetchLatestBaileysVersion = baileys.fetchLatestBaileysVersion;
+const fetchLatestWaWebVersion = baileys.fetchLatestWaWebVersion;
+const Browsers = baileys.Browsers;
 
 const { Boom } = require('@hapi/boom');
 const pino = require('pino');
@@ -22,37 +24,82 @@ const AUTH_FOLDER = path.join(__dirname, '..', 'auth_info_baileys');
 // Persisted across reconnect calls so exponential backoff actually grows
 let reconnectAttempt = 0;
 
+// ── Graceful Shutdown (registered ONCE at startup, not on every reconnect) ───
+// Re-registering these inside connectToWhatsApp causes them to accumulate on
+// every reconnect, eventually triggering multiple process.exit(0) calls which
+// PM2 interprets as crashes and restarts the bot in a tight loop.
+let _latestSaveCreds = null; // always points to the most recent saveCreds fn
+const gracefulShutdown = async (signal) => {
+  console.log(`⚠️  Received ${signal} — saving credentials before exit...`);
+  try {
+    if (_latestSaveCreds) await _latestSaveCreds();
+    console.log('✅ Credentials saved. Exiting.');
+  } catch (e) {
+    console.error('Failed to save credentials on shutdown:', e.message);
+  }
+  process.exit(0);
+};
+process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.once('SIGINT',  () => gracefulShutdown('SIGINT'));
+
+// ── WhatsApp Web version ─────────────────────────────────────────────────────
+// WhatsApp closes the socket with code 405 when the client announces a build
+// it considers too old. fetchLatestBaileysVersion() reads the number from
+// Baileys' GitHub repo, which lags behind the real WhatsApp Web build, so ask
+// web.whatsapp.com first and only fall back to the Baileys number.
+const FALLBACK_WA_VERSION = [2, 3000, 1056670190];
+
+const withTimeout = (promise, ms, label) => Promise.race([
+  promise,
+  new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out`)), ms)),
+]);
+
+async function resolveWaVersion() {
+  try {
+    const live = await withTimeout(fetchLatestWaWebVersion(), 10_000, 'fetchLatestWaWebVersion');
+    if (live?.isLatest && !live.error) return { version: live.version, source: 'web.whatsapp.com' };
+    console.warn(`⚠️  WhatsApp Web version lookup failed: ${live?.error?.message || 'no version found'}`);
+  } catch (err) {
+    console.warn(`⚠️  WhatsApp Web version lookup failed: ${err.message}`);
+  }
+  try {
+    const repo = await withTimeout(fetchLatestBaileysVersion(), 10_000, 'fetchLatestBaileysVersion');
+    if (repo?.isLatest) {
+      // Never announce something older than the known-good fallback
+      const newer = repo.version[2] > FALLBACK_WA_VERSION[2] ? repo.version : FALLBACK_WA_VERSION;
+      return { version: newer, source: 'Baileys repo / fallback' };
+    }
+  } catch (err) {
+    console.warn(`⚠️  ${err.message}`);
+  }
+  return { version: FALLBACK_WA_VERSION, source: 'fallback' };
+}
+
 async function connectToWhatsApp() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_FOLDER);
 
-  // Wrap version fetch in a timeout — a network hang here stalls the whole reconnect loop
-  let version, isLatest;
-  try {
-    const versionResult = await Promise.race([
-      fetchLatestBaileysVersion(),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('fetchLatestBaileysVersion timed out')), 10_000)),
-    ]);
-    version = versionResult.version;
-    isLatest = versionResult.isLatest;
-  } catch (err) {
-    console.warn(`⚠️  ${err.message} — using fallback version [2, 3000, 1023696]`);
-    version = [2, 3000, 1023696];
-    isLatest = false;
-  }
+  // Keep the global saveCreds pointer up-to-date so gracefulShutdown always
+  // uses the credentials from the most recent connection attempt.
+  _latestSaveCreds = saveCreds;
 
-  console.log(`Using WA v${version.join('.')}, isLatest: ${isLatest}`);
+  const { version, source } = await resolveWaVersion();
+  console.log(`Using WA v${version.join('.')} (from ${source})`);
 
   const sock = makeWASocket({
     version,
     logger: pino({ level: 'silent' }),
     printQRInTerminal: false, // Set to false since we handle it manually now
     auth: state,
-    browser: ['Munandy Weight Bot', 'Chrome', '1.0.0'],
+    // Use the official Browsers preset — custom strings get flagged by WhatsApp as suspicious
+    browser: Browsers.ubuntu('Chrome'),
     // Send a keep-alive ping every 15s to detect silent drops before WA kills the session
     keepAliveIntervalMs: 15_000,
+    // Don't sync full message history — reduces auth data size and partial-write risk
+    syncFullHistory: false,
   });
 
-  // Share the live socket reference — updated on every reconnect so scheduler always has the live socket
+  // Share the live socket reference — MUST be called on every reconnect so the
+  // scheduler always holds the active socket, not a stale/closed one.
   setSocket(sock);
 
   sock.ev.on('creds.update', saveCreds);
